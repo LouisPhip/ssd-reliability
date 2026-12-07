@@ -1,19 +1,30 @@
+import argparse
 import csv
 from datetime import date, timedelta
 
-start = date(2022, 10, 1)
-end = date(2023, 1, 1)
+parser = argparse.ArgumentParser(description="Validate a quarter of SSD drive-days.")
+parser.add_argument("--csv", default="data/ssd_drive_days_clean.csv")
+parser.add_argument("--year", type=int, default=2022)
+parser.add_argument("--quarter", type=int, choices=[1, 2, 3, 4], default=4)
+args = parser.parse_args()
+
+start = date(args.year, 3 * (args.quarter - 1) + 1, 1)
+if args.quarter == 4:
+    end = date(args.year + 1, 1, 1)
+else:
+    end = date(args.year, start.month + 3, 1)
+
 expected_dates = {
     (start + timedelta(days=offset)).isoformat()
     for offset in range((end - start).days)
 }
-
+known_missing_dates = {"2022-12-10"} if (args.year, args.quarter) == (2022, 4) else set()
+required_columns = {"date", "serial_number", "model", "failure"}
 observed_dates = set()
 drive_days = set()
 
-with open("data/ssd_drive_days_clean.csv", newline="", encoding="utf-8") as input_file:
+with open(args.csv, newline="", encoding="utf-8") as input_file:
     rows = csv.DictReader(input_file)
-    required_columns = {"date", "serial_number", "model", "failure"}
 
     if not required_columns.issubset(rows.fieldnames or []):
         raise SystemExit("FAIL: Required columns are missing.")
@@ -31,10 +42,6 @@ with open("data/ssd_drive_days_clean.csv", newline="", encoding="utf-8") as inpu
 
         drive_days.add(drive_day)
         observed_dates.add(row["date"])
-
-# in the backblaze Q4 2022 archive the dec 10 file repeats
-# the dec 11 records for the four SSD models and fields we use
-known_missing_dates = {"2022-12-10"}
 
 missing = expected_dates - observed_dates
 unexpected = observed_dates - expected_dates
