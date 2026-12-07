@@ -1,35 +1,66 @@
 import os
+import shutil
+import subprocess
+import sys
 from datetime import date
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.error import HTTPError
+from urllib.request import urlopen
 
 import psycopg
 
+
 archive_base = "https://f001.backblazeb2.com/file/Backblaze-Hard-Drive-Data"
-quarters = {
-    date(2022, 10, 1): "data_Q4_2022.zip",
-    date(2023, 1, 1): "data_Q1_2023.zip",
-}
 
 with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
-    loaded = dict(connection.execute(
-        "SELECT quarter_start, drive_days FROM ingested_quarters"
-    ).fetchall())
+    latest = connection.execute(
+        "SELECT MAX(quarter_start) FROM ingested_quarters"
+    ).fetchone()[0]
 
-for quarter_start, filename in quarters.items():
-    if quarter_start in loaded:
-        days = loaded[quarter_start]
-        print(f"{quarter_start}: Already loaded ({days:,} drive-days). Skip.")
-        continue
+if latest is None:
+    raise SystemExit("Load an initial quarter before running automatic ingestion.")
 
-    request = Request(f"{archive_base}/{filename}", method="HEAD")
+if latest.month == 10:
+    next_quarter = date(latest.year + 1, 1, 1)
+else:
+    next_quarter = date(latest.year, latest.month + 3, 1)
+
+quarter = (next_quarter.month - 1) // 3 + 1
+batch = f"Q{quarter}_{next_quarter.year}"
+data_dir = Path("data")
+data_dir.mkdir(exist_ok=True)
+
+filename = f"data_{batch}.zip"
+archive_path = data_dir / filename
+csv_path = data_dir / f"ssd_drive_days_{batch}.csv"
+quarter_args = ["--year", str(next_quarter.year), "--quarter", str(quarter)]
+
+print(f"Latest completed quarter: {latest}", flush=True)
+print(f"Checking and downloading {filename}", flush=True)
+
+with TemporaryDirectory(dir=data_dir) as folder:
+    partial_path = Path(folder) / filename
     try:
-        with urlopen(request, timeout=30):
-            print(f"{quarter_start}: Published and ready for ingestion.")
+        response = urlopen(f"{archive_base}/{filename}", timeout=60)
     except HTTPError as error:
         if error.code == 404:
-            print(f"{quarter_start}: Archive not available at the configured URL.")
-        else:
-            raise SystemExit(f"{quarter_start}: Archive check failed (HTTP {error.code}).")
-    except URLError as error:
-        raise SystemExit(f"{quarter_start}: Archive check failed: {error.reason}")
+            print(f"{batch}: Archive unavailable. Nothing to load.")
+            sys.exit(0)
+        raise
+
+    with response, partial_path.open("wb") as output:
+        shutil.copyfileobj(response, output, length=1024 * 1024)
+    partial_path.replace(archive_path)
+
+print(f"Extracting {batch}", flush=True)
+subprocess.run(
+    [sys.executable, "src/extract_ssds.py", *quarter_args],
+    check=True,
+)
+
+print(f"Validating and loading {batch}", flush=True)
+subprocess.run(
+    [sys.executable, "src/load_drive_days.py", *quarter_args, "--csv", str(csv_path)],
+    check=True,
+)
