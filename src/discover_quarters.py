@@ -1,31 +1,35 @@
 import os
-import re
 from datetime import date
-from urllib.request import urlopen
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 import psycopg
 
-catalog_url = "https://www.backblaze.com/cloud-storage/resources/hard-drive-test-data"
-
-with urlopen(catalog_url, timeout=30) as response:
-    page = response.read().decode("utf-8")
-
-matches = re.findall(r'/data_Q([1-4])_(20\d{2})\.zip\b', page)
-published = {
-    date(int(year), 3 * (int(quarter) - 1) + 1, 1)
-    for quarter, year in matches
+archive_base = "https://f001.backblazeb2.com/file/Backblaze-Hard-Drive-Data"
+quarters = {
+    date(2022, 10, 1): "data_Q4_2022.zip",
+    date(2023, 1, 1): "data_Q1_2023.zip",
 }
-if date(2022, 10, 1) not in published:
-    raise SystemExit("Expected Q4 2022 archive link was not found in the catalog.")
 
 with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
     loaded = dict(connection.execute(
         "SELECT quarter_start, drive_days FROM ingested_quarters"
     ).fetchall())
 
-print(f"Published quarters found: {len(published)}")
-for quarter_start in sorted(published):
+for quarter_start, filename in quarters.items():
     if quarter_start in loaded:
-        print(f"{quarter_start}: Already loaded ({loaded[quarter_start]:,} drive-days). Skip.")
-    else:
-        print(f"{quarter_start}: Published and not yet loaded.")
+        days = loaded[quarter_start]
+        print(f"{quarter_start}: Already loaded ({days:,} drive-days). Skip.")
+        continue
+
+    request = Request(f"{archive_base}/{filename}", method="HEAD")
+    try:
+        with urlopen(request, timeout=30):
+            print(f"{quarter_start}: Published and ready for ingestion.")
+    except HTTPError as error:
+        if error.code == 404:
+            print(f"{quarter_start}: Archive not available at the configured URL.")
+        else:
+            raise SystemExit(f"{quarter_start}: Archive check failed (HTTP {error.code}).")
+    except URLError as error:
+        raise SystemExit(f"{quarter_start}: Archive check failed: {error.reason}")
