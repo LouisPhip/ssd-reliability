@@ -16,7 +16,7 @@ jobs:
           python-version: "3.14"
       - name: Install PostgreSQL driver
         run: python -m pip install "psycopg[binary]==3.3.9"
-      - name: Check Q4 2022 in Neon
+      - name: Check Backblaze releases
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: |
@@ -24,4 +24,4 @@ jobs:
             echo "Set the DATABASE_URL repository secret before running this workflow."
             exit 1
           fi
-          python src/check_quarter.py 2022-10-01
+          python src/discover_quarters.py
