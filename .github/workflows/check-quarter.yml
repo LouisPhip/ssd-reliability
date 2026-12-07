@@ -2,9 +2,8 @@ name: Check loaded quarter
 
 on:
   workflow_dispatch:
-
-permissions:
-  contents: read
+  schedule:
+    - cron: "23 14 * * 1"
 
 jobs:
   check:
